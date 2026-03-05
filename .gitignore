@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+.env.local
+
+# Logs
+*.log
+build.log
+
+# Build output
+dist/
+build/
+coverage/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Backup/temp files
+*.backup
+*.bak
+*.broken
+*.tmp
+
+# Nested repos (never again)
+validation/repos/
+
+# Large benchmark data
+BenchmarkJava/
