@@ -16,6 +16,15 @@ class EnhancedRiskCalculator {
       contextMultipliers: config.contextMultipliers || null
     });
     
+    // Per-finding CRS weights from profile (thesis formula §3.6.4 / ADR-05)
+    this.contextWeights = config.contextWeights || {
+      internetFacing: 0.20,
+      noAuth: 0.20,
+      handlesPI: 0.15,
+      production: 0.15
+    };
+    this.totalLiftCap = config.totalLiftCap || 0.70;
+    
     // Base configuration for risk calculation (configurable)
     this.baseConfig = {
       fileLevel: {
@@ -468,32 +477,45 @@ calculateNormalizedFileScore(severityDistribution) {
       cwe: vulnerability.cwe || vulnerability.cweId || 'CWE-1'
     };
     
-    // Step 1: Get base CVSS score
+    // Step 1: Get base CVSS score (BTS)
     const baseCVSS = normalizedVuln.cvss?.baseScore || this.estimateCVSS(normalizedVuln);
     
-    // Step 2: Get enabled factors
-    const enabledFactors = this.prepareEnabledFactors(context, 'vulnerabilityLevel');
+    // Step 2: Calculate context uplift using thesis formula (§3.6.4 / ADR-05)
+    // CRS = min(100, BTS × 10 × (1 + cappedUplift))
+    // where cappedUplift = min(totalLiftCap, Σ(weight_i × confidence_i))
+    const contextContributions = [];
+    let rawUplift = 0;
     
-    // Step 3: Calculate with custom factors
-    const factorCalculation = this.factorSystem.calculateWithCustomFactors(
-      normalizedVuln,
-      'vulnerabilityLevel',
-      enabledFactors
-    );
-    
-    // Step 4: Calculate adjusted score
-    let adjustedScore = baseCVSS + (factorCalculation.totalAdditive || 0);
-    
-    // Apply multipliers if enabled
-    if (this.baseConfig.vulnerabilityLevel.allowMultipliers && factorCalculation.totalMultiplier) {
-      adjustedScore *= factorCalculation.totalMultiplier;
+    for (const [factorId, weight] of Object.entries(this.contextWeights)) {
+      const factorData = context[factorId];
+      if (!factorData) continue;
+      
+      // Support both new format {value, confidence} and legacy boolean
+      const isActive = typeof factorData === 'object' ? factorData.value : Boolean(factorData);
+      const confidence = typeof factorData === 'object' ? (factorData.confidence || 1.0) : 1.0;
+      
+      if (isActive) {
+        const contribution = weight * confidence;
+        rawUplift += contribution;
+        contextContributions.push({
+          id: factorId,
+          weight,
+          confidence,
+          contribution: Math.round(contribution * 1000) / 1000
+        });
+      }
     }
     
-    // Cap at 10.0
-    adjustedScore = Math.min(10.0, adjustedScore);
-    adjustedScore = Math.round(adjustedScore * 10) / 10;
+    // Apply totalLiftCap
+    const cappedUplift = Math.min(this.totalLiftCap, rawUplift);
     
-    // Step 5: Determine adjusted severity and priority
+    // Thesis formula: CRS = min(100, BTS × 10 × (1 + cappedUplift))
+    const crs = Math.min(100, Math.round(baseCVSS * 10 * (1 + cappedUplift) * 10) / 10);
+    
+    // Also compute legacy adjusted CVSS score for backward compatibility
+    const adjustedScore = Math.min(10.0, Math.round(baseCVSS * (1 + cappedUplift) * 10) / 10);
+    
+    // Step 3: Determine severity and priority from CRS
     const adjustedSeverity = this.scoreToSeverity(adjustedScore);
     const cweCategory = this.getCweCategory(normalizedVuln.cwe);
     const remediationPriority = this.determineVulnerabilityPriority(
@@ -520,14 +542,17 @@ calculateNormalizedFileScore(severityDistribution) {
         vector: normalizedVuln.cvss?.vector || 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N'
       },
       
-      // Adjusted assessment
+      // Adjusted assessment (thesis formula §3.6.4)
       adjusted: {
         score: adjustedScore,
+        crs,
         severity: adjustedSeverity,
         priority: remediationPriority,
         adjustments: {
-          additive: factorCalculation.totalAdditive || 0,
-          multiplier: factorCalculation.totalMultiplier || 1
+          rawUplift: Math.round(rawUplift * 1000) / 1000,
+          cappedUplift: Math.round(cappedUplift * 1000) / 1000,
+          totalLiftCap: this.totalLiftCap,
+          formula: `min(100, ${baseCVSS} × 10 × (1 + ${Math.round(cappedUplift * 1000) / 1000})) = ${crs}`
         }
       },
       
@@ -537,14 +562,14 @@ calculateNormalizedFileScore(severityDistribution) {
         category: cweCategory
       },
       
-      // Applied factors
+      // Applied factors with confidence-weighted contributions
       factors: {
-        applied: factorCalculation.appliedFactors || [],
-        explanation: this.explainVulnerabilityAdjustment(
-          normalizedVuln.cwe,
-          cweCategory,
-          factorCalculation.appliedFactors
-        )
+        applied: contextContributions,
+        explanation: contextContributions.length > 0
+          ? contextContributions.map(c => 
+              `${c.id}: weight ${c.weight} × confidence ${c.confidence} = +${c.contribution}`
+            ).join('; ')
+          : 'No context factors applied — baseline score'
       },
       
       // Remediation guidance

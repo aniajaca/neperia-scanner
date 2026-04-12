@@ -183,6 +183,14 @@ class ProfileManager {
           config.contextMultipliers = profile.contextMultipliers;
         }
         
+        // Pass per-finding CRS weights from profile (thesis §3.6.4)
+        if (profile.contextFactors?.weights) {
+          config.contextWeights = profile.contextFactors.weights;
+        }
+        if (profile.contextFactors?.totalLiftCap !== undefined) {
+          config.totalLiftCap = profile.contextFactors.totalLiftCap;
+        }
+        
         return config;
       }
     

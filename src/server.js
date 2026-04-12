@@ -226,16 +226,22 @@ async function processFindingsWithContext(findings, profile, manualContext = {},
         { features: profile.features?.contextInference }
       );
       
-      // Separate evidence from values
+      // Preserve confidence for CRS formula: weight_i × confidence_i
       Object.entries(inferenceResult).forEach(([factor, data]) => {
         if (typeof data === 'object' && data.value !== undefined) {
-          inferredContext[factor] = data.value;
+          inferredContext[factor] = {
+            value: data.value,
+            confidence: data.confidence || 1.0
+          };
           contextEvidence[factor] = {
             confidence: data.confidence,
             evidence: data.evidence
           };
         } else {
-          inferredContext[factor] = Boolean(data);
+          inferredContext[factor] = {
+            value: Boolean(data),
+            confidence: 1.0
+          };
         }
       });
     }
@@ -280,17 +286,18 @@ async function processFindingsWithContext(findings, profile, manualContext = {},
     
     const riskResult = riskCalculator.calculateVulnerabilityRisk(vulnData, finalContext);
     
-    // Enrich finding
+    // Enrich finding — CRS now comes directly from thesis formula
     enrichedFindings.push({
       ...finding,
       bts: riskResult.original.cvss,
-      crs: Math.min(100, riskResult.adjusted.score * 10),
+      crs: riskResult.adjusted.crs,
       adjustedSeverity: riskResult.adjusted.severity,
       priority: riskResult.adjusted.priority,
       context: finalContext,
       contextEvidence: contextEvidence,
       inferredFactors: Object.keys(inferredContext),
       appliedFactors: riskResult.factors.applied.map(f => f.id),
+      crsBreakdown: riskResult.adjusted.adjustments,
       remediation: riskResult.remediation,
       sla: profile.slaMapping?.[riskResult.adjusted.priority.priority]?.days || 90
     });
@@ -637,16 +644,22 @@ app.post('/scan-code', createRateLimiter(50, 60000), async (req, res) => {
           { features: profile.features?.contextInference }
         );
         
-        // Separate evidence from values
+        // Preserve confidence for CRS formula: weight_i × confidence_i
         Object.entries(inferenceResult).forEach(([factor, data]) => {
           if (typeof data === 'object' && data.value !== undefined) {
-            inferredContext[factor] = data.value;
+            inferredContext[factor] = {
+              value: data.value,
+              confidence: data.confidence || 1.0
+            };
             contextEvidence[factor] = {
               confidence: data.confidence,
               evidence: data.evidence
             };
           } else {
-            inferredContext[factor] = Boolean(data);
+            inferredContext[factor] = {
+              value: Boolean(data),
+              confidence: 1.0
+            };
           }
         });
       } catch (contextError) {
